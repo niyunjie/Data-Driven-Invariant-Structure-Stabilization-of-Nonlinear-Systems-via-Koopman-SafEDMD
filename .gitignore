@@ -1,0 +1,25 @@
+output/
+
+# MATLAB autosave and temporary files
+*.asv
+*.m~
+*.tmp
+*.bak
+
+# Generated MATLAB data/results
+*.mat
+*.fig
+
+# MATLAB/Simulink generated folders
+slprj/
+codegen/
+*_ert_rtw/
+*_grt_rtw/
+*.slxc
+*.mex*
+
+# OS/editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
