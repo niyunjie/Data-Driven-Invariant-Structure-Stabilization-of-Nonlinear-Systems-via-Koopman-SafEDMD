@@ -1,8 +1,5 @@
 # Invariant-Structure Stability Experiments
 
-MATLAB experiments for the invariant-structure Koopman-SafEDMD theory in
-`structure_stability_ch3_ch4.md`.
-
 The plotting and experiment organization follow the earlier `cycle` project,
 but the theory-facing variables are invariant-structure variables:
 
@@ -17,7 +14,7 @@ but the theory-facing variables are invariant-structure variables:
 ## Run
 
 ```matlab
-cd C:\Users\niyun\Desktop\dynamic_enhance\structure_stability_matlab
+cd
 summaries = quick;
 ```
 
