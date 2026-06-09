@@ -1,195 +1,258 @@
 function summaries = run_supplement_suite()
-%RUN_SUPPLEMENT_SUITE Robustness, saturation, and dictionary studies.
+%RUN_THEORY_SUPPLEMENT_SUITE Chart-atlas ablation and robustness tables.
 
 rootDir = fileparts(fileparts(mfilename("fullpath")));
 addpath(genpath(fullfile(rootDir, "src")));
 addpath(genpath(fullfile(rootDir, "config")));
 addpath(genpath(fullfile(rootDir, "experiments")));
 
-cfg = default_config("supplement", rootDir);
+cfg = theory_config("supplement", rootDir);
 ensure_dir(cfg.outputDir);
 ensure_dir(cfg.figureDir);
 ensure_dir(cfg.tableDir);
 rng(cfg.seed);
 
-baseResults = cell(numel(cfg.systemNames), 1);
-summaryCells = cell(numel(cfg.systemNames), 1);
-for i = 1:numel(cfg.systemNames)
-    name = cfg.systemNames{i};
-    fprintf("\n=== supplement base [%d/%d] %s ===\n", i, numel(cfg.systemNames), name);
-    baseResults{i} = run_single_structure_experiment(name, cfg);
-    summaryCells{i} = baseResults{i}.summary;
-    result = baseResults{i}; %#ok<NASGU>
-    save(fullfile(cfg.resultDir, [name '_supplement_base_result.mat']), "result");
+baseResults = {};
+summaryCells = {};
+idx = 0;
+for s = 1:numel(cfg.systemNames)
+    sys = make_system(cfg.systemNames{s}, cfg);
+    for j = 1:numel(sys.structures)
+        idx = idx + 1;
+        fprintf("\n=== supplement base [%d] %s/%s ===\n", idx, sys.name, sys.structures{j}.id);
+        result = run_chart_experiment(sys, sys.structures{j}, cfg);
+        result.summary.seed = cfg.seed;
+        baseResults{idx, 1} = result; %#ok<AGROW>
+        summaryCells{idx, 1} = result.summary; %#ok<AGROW>
+        save(fullfile(cfg.resultDir, char(sys.name + "_" + sys.structures{j}.id + "_supplement_base_result.mat")), "result");
+    end
 end
 
 summaries = [summaryCells{:}]';
 summaryTable = struct2table(summaries);
-writetable(summaryTable, fullfile(cfg.outputDir, "supplement_base_summary.csv"));
 writetable(summaryTable, fullfile(cfg.tableDir, "supplement_base_summary.csv"));
+writetable(summaryTable, fullfile(cfg.outputDir, "supplement_base_summary.csv"));
+write_rankings(summaryTable, cfg);
 plot_suite_summary(summaryTable, cfg);
 
-dictTable = run_dictionary_ablation(baseResults, cfg);
-saturationTable = run_saturation_scan(baseResults, cfg);
-feedbackNoiseTable = run_feedback_noise_scan(baseResults, cfg);
-dataTable = run_data_sensitivity(cfg);
-trainingNoiseTable = run_training_noise_scan(cfg);
+dictTable = dictionary_ablation(cfg);
+thetaTable = theta_density_scan(cfg);
+dataTable = data_count_scan(cfg);
+clipTable = input_clip_scan(baseResults, cfg);
+radiusTable = radius_scan(baseResults, cfg);
+feedbackNoiseTable = feedback_noise_scan(baseResults, cfg);
+processDisturbanceTable = process_disturbance_scan(baseResults, cfg);
+trainingNoiseTable = training_noise_scan(cfg);
 
-save(fullfile(cfg.resultDir, "supplement_tables.mat"), "summaryTable", "dictTable", ...
-    "saturationTable", "feedbackNoiseTable", "dataTable", "trainingNoiseTable");
-fprintf("\nSaved supplement tables to %s\n", cfg.outputDir);
+save(fullfile(cfg.resultDir, "supplement_tables.mat"), "summaryTable", ...
+    "dictTable", "thetaTable", "dataTable", "clipTable", "radiusTable", ...
+    "feedbackNoiseTable", "processDisturbanceTable", "trainingNoiseTable");
+fprintf("\nSaved supplement tables to %s\n", cfg.tableDir);
 end
 
-function tbl = run_dictionary_ablation(baseResults, cfg)
+function tbl = dictionary_ablation(cfg)
 rows = {};
-for i = 1:numel(baseResults)
-    result = baseResults{i};
-    for j = 1:numel(result.candidateResults)
-        c = result.candidateResults{j};
-        rows(end+1, :) = {string(result.system.name), string(c.candidate.label), ...
-            c.validation.zetaRmse, c.selection.successRate, c.theory.rhoAK, ...
-            c.theory.smallGainMargin, c.theory.commonP && c.theory.smallGainMargin > 0}; %#ok<AGROW>
+names = supplement_ablation_names(cfg);
+for s = 1:numel(names)
+    for degree = cfg.theorySupplementDictionaryDegrees
+        cfgRun = compact_cfg(cfg);
+        cfgRun.theoryDictionaryDegree = degree;
+        result = first_structure_result(names{s}, cfgRun);
+        rows(end+1, :) = row_from_result(result, "dictionaryDegree", degree); %#ok<AGROW>
     end
-    plot_dictionary_ablation(result, cfg);
 end
-tbl = cell2table(rows, "VariableNames", ...
-    ["system", "dictionary", "validationRmse", "screenSuccess", "rhoAK", "smallGainMargin", "theoryPass"]);
-writetable(tbl, fullfile(cfg.tableDir, "dictionary_ablation.csv"));
+tbl = write_rows(rows, "dictionary_ablation.csv", cfg);
+plot_scan(tbl, cfg, "scanValue", "closedSuccessRate", "dictionary_success.png", "Dictionary degree success");
+plot_scan(tbl, cfg, "scanValue", "bestMargin", "dictionary_margin.png", "Dictionary degree margin");
 end
 
-function tbl = run_saturation_scan(baseResults, cfg)
+function tbl = theta_density_scan(cfg)
+rows = {};
+names = supplement_ablation_names(cfg);
+for s = 1:numel(names)
+    for scale = cfg.theorySupplementThetaScales
+        cfgRun = compact_cfg(cfg);
+        cfgRun = scale_theta_grid(cfgRun, scale);
+        result = first_structure_result(names{s}, cfgRun);
+        rows(end+1, :) = row_from_result(result, "thetaGridScale", scale); %#ok<AGROW>
+    end
+end
+tbl = write_rows(rows, "chart_theta_density.csv", cfg);
+plot_scan(tbl, cfg, "scanValue", "validationRmse", "theta_density_rmse.png", "Theta density validation RMSE");
+plot_scan(tbl, cfg, "scanValue", "bestMargin", "theta_density_margin.png", "Theta density margin");
+end
+
+function tbl = data_count_scan(cfg)
+rows = {};
+names = supplement_ablation_names(cfg);
+for s = 1:numel(names)
+    for nTrain = cfg.theorySupplementTrainCounts
+        cfgRun = compact_cfg(cfg);
+        cfgRun.zetaTrainPerThetaControl = nTrain;
+        result = first_structure_result(names{s}, cfgRun);
+        rows(end+1, :) = row_from_result(result, "nTrainPerThetaControl", nTrain); %#ok<AGROW>
+    end
+end
+tbl = write_rows(rows, "data_sensitivity.csv", cfg);
+plot_scan(tbl, cfg, "scanValue", "validationRmse", "data_rmse.png", "Training sample validation RMSE");
+plot_scan(tbl, cfg, "scanValue", "closedSuccessRate", "data_success.png", "Training sample success");
+end
+
+function tbl = input_clip_scan(baseResults, cfg)
 rows = {};
 for i = 1:numel(baseResults)
     result = baseResults{i};
-    sys = result.system;
-    dict = result.selected.dict;
-    K = result.selected.selected.K;
-    for vClip = cfg.supplementVClips
+    for clip = cfg.theorySupplementInputClips
         cfgEval = cfg;
-        cfgEval.vClip = vClip;
-        eval = evaluate_structure_controller(sys, dict, K, cfgEval, cfg.supplementScanTrials, sys.testRadius);
-        sat = mean(abs(eval.controls(:)) >= 0.98 * vClip, "omitnan");
-        rows(end+1, :) = {string(sys.name), vClip, eval.successRate, eval.medianFinal, sat}; %#ok<AGROW>
+        cfgEval.skipPlots = true;
+        controller = result.controller;
+        controller.inputClip = clip * result.structure.inputScale;
+        closed = simulate_ensemble(result.structure, result.dict, controller, cfgEval, true);
+        sat = mean(abs(closed.inputs(:)) >= 0.98 * controller.inputClip, "omitnan");
+        rows(end+1, :) = {result.sys.name, result.structure.id, "inputClip", clip, ...
+            result.certificate.status, result.model.validation.zetaRmse, result.certificate.bestMargin, ...
+            closed.successRate, closed.finalMedian, sat}; %#ok<AGROW>
     end
 end
-tbl = cell2table(rows, "VariableNames", ...
-    ["system", "vClip", "closedSuccess", "closedMedianFinal", "saturationRate"]);
-writetable(tbl, fullfile(cfg.tableDir, "control_saturation.csv"));
-plot_scan_table(tbl, cfg, "vClip", "closedSuccess", "control_saturation_closedSuccess.png", "Control saturation success");
-plot_scan_table(tbl, cfg, "vClip", "closedMedianFinal", "control_saturation_closedMedianFinal.png", "Control saturation final error");
-plot_scan_table(tbl, cfg, "vClip", "saturationRate", "control_saturation_saturationRate.png", "Control saturation rate");
+tbl = write_rows(rows, "input_clip.csv", cfg);
+plot_scan(tbl, cfg, "scanValue", "closedSuccessRate", "clip_success.png", "Input clip success");
+plot_scan(tbl, cfg, "scanValue", "saturationRate", "clip_saturation.png", "Input saturation rate");
 end
 
-function tbl = run_feedback_noise_scan(baseResults, cfg)
+function tbl = radius_scan(baseResults, cfg)
 rows = {};
 for i = 1:numel(baseResults)
     result = baseResults{i};
-    sys = result.system;
-    dict = result.selected.dict;
-    K = result.selected.selected.K;
-    for sigma = cfg.supplementFeedbackNoise
+    for scale = cfg.theorySupplementRadiusScales
         cfgEval = cfg;
-        cfgEval.feedbackNoiseStd = sigma;
-        eval = evaluate_structure_controller(sys, dict, K, cfgEval, cfg.supplementScanTrials, sys.testRadius);
-        sat = mean(abs(eval.controls(:)) >= 0.98 * cfgEval.vClip, "omitnan");
-        rows(end+1, :) = {string(sys.name), sigma, eval.successRate, eval.medianFinal, sat}; %#ok<AGROW>
+        cfgEval.skipPlots = true;
+        cfgEval.theoryInitialRadius = scale * result.structure.testRadius;
+        closed = simulate_ensemble(result.structure, result.dict, result.controller, cfgEval, true);
+        sat = mean(abs(closed.inputs(:)) >= 0.98 * result.controller.inputClip, "omitnan");
+        rows(end+1, :) = {result.sys.name, result.structure.id, "initialRadiusScale", scale, ...
+            result.certificate.status, result.model.validation.zetaRmse, result.certificate.bestMargin, ...
+            closed.successRate, closed.finalMedian, sat}; %#ok<AGROW>
     end
 end
-tbl = cell2table(rows, "VariableNames", ...
-    ["system", "noiseStd", "closedSuccess", "closedMedianFinal", "saturationRate"]);
-writetable(tbl, fullfile(cfg.tableDir, "feedback_measurement_noise.csv"));
-plot_scan_table(tbl, cfg, "noiseStd", "closedSuccess", "feedback_noise_closedSuccess.png", "Feedback noise success");
-plot_scan_table(tbl, cfg, "noiseStd", "closedMedianFinal", "feedback_noise_closedMedianFinal.png", "Feedback noise final error");
+tbl = write_rows(rows, "radius_scan.csv", cfg);
+plot_scan(tbl, cfg, "scanValue", "closedSuccessRate", "radius_success.png", "Initial radius success");
+plot_scan(tbl, cfg, "scanValue", "closedFinalMedian", "radius_final.png", "Initial radius final error");
 end
 
-function tbl = run_data_sensitivity(cfg)
+function tbl = feedback_noise_scan(baseResults, cfg)
 rows = {};
-for i = 1:numel(cfg.systemNames)
-    for nTrain = cfg.supplementDataCounts
-        cfgRun = compact_supplement_cfg(cfg);
-        cfgRun.forceNTrainPerControl = nTrain;
-        result = run_single_structure_experiment(cfg.systemNames{i}, cfgRun);
-        s = result.summary;
-        rows(end+1, :) = {s.system, nTrain, s.validationRmse, s.closedSuccess, ...
-            s.rhoAK, s.smallGainMargin, s.theoryPass}; %#ok<AGROW>
+for i = 1:numel(baseResults)
+    result = baseResults{i};
+    for sigma = cfg.theorySupplementFeedbackNoise
+        cfgEval = cfg;
+        cfgEval.skipPlots = true;
+        cfgEval.theoryFeedbackNoiseStd = sigma;
+        closed = simulate_ensemble(result.structure, result.dict, result.controller, cfgEval, true);
+        sat = mean(abs(closed.inputs(:)) >= 0.98 * result.controller.inputClip, "omitnan");
+        rows(end+1, :) = {result.sys.name, result.structure.id, "feedbackNoiseStd", sigma, ...
+            result.certificate.status, result.model.validation.zetaRmse, result.certificate.bestMargin, ...
+            closed.successRate, closed.finalMedian, sat}; %#ok<AGROW>
     end
 end
-tbl = cell2table(rows, "VariableNames", ...
-    ["system", "nTrainPerControl", "validationRmse", "closedSuccess", "rhoAK", "smallGainMargin", "theoryPass"]);
-writetable(tbl, fullfile(cfg.tableDir, "data_sensitivity.csv"));
-plot_scan_table(tbl, cfg, "nTrainPerControl", "closedSuccess", "data_sensitivity_closedSuccess.png", "Data sensitivity success");
-plot_scan_table(tbl, cfg, "nTrainPerControl", "validationRmse", "data_sensitivity_validationRmse.png", "Data sensitivity RMSE");
-plot_scan_table(tbl, cfg, "nTrainPerControl", "smallGainMargin", "data_sensitivity_smallGainMargin.png", "Data sensitivity margin");
+tbl = write_rows(rows, "chart_feedback_noise.csv", cfg);
+plot_scan(tbl, cfg, "scanValue", "closedSuccessRate", "feedback_noise_success.png", "Feedback noise success");
+plot_scan(tbl, cfg, "scanValue", "closedFinalMedian", "feedback_noise_final.png", "Feedback noise final error");
 end
 
-function tbl = run_training_noise_scan(cfg)
+function tbl = process_disturbance_scan(baseResults, cfg)
 rows = {};
-for i = 1:numel(cfg.systemNames)
-    for sigma = cfg.supplementTrainingNoise
-        cfgRun = compact_supplement_cfg(cfg);
-        cfgRun.trainingNoiseStd = sigma;
-        result = run_single_structure_experiment(cfg.systemNames{i}, cfgRun);
-        s = result.summary;
-        rows(end+1, :) = {s.system, sigma, s.validationRmse, s.closedSuccess, ...
-            s.rhoAK, s.smallGainMargin, s.theoryPass}; %#ok<AGROW>
+for i = 1:numel(baseResults)
+    result = baseResults{i};
+    for sigma = cfg.theorySupplementProcessDisturbance
+        cfgEval = cfg;
+        cfgEval.skipPlots = true;
+        cfgEval.theoryProcessDisturbanceStd = sigma;
+        closed = simulate_ensemble(result.structure, result.dict, result.controller, cfgEval, true);
+        sat = mean(abs(closed.inputs(:)) >= 0.98 * result.controller.inputClip, "omitnan");
+        rows(end+1, :) = {result.sys.name, result.structure.id, "processDisturbanceStd", sigma, ...
+            result.certificate.status, result.model.validation.zetaRmse, result.certificate.bestMargin, ...
+            closed.successRate, closed.finalMedian, sat}; %#ok<AGROW>
     end
 end
-tbl = cell2table(rows, "VariableNames", ...
-    ["system", "noiseStd", "validationRmse", "closedSuccess", "rhoAK", "smallGainMargin", "theoryPass"]);
-writetable(tbl, fullfile(cfg.tableDir, "training_noise.csv"));
-plot_scan_table(tbl, cfg, "noiseStd", "closedSuccess", "training_noise_closedSuccess.png", "Training noise success");
-plot_scan_table(tbl, cfg, "noiseStd", "validationRmse", "training_noise_validationRmse.png", "Training noise RMSE");
-plot_scan_table(tbl, cfg, "noiseStd", "smallGainMargin", "training_noise_smallGainMargin.png", "Training noise margin");
+tbl = write_rows(rows, "chart_process_disturbance.csv", cfg);
+plot_scan(tbl, cfg, "scanValue", "closedSuccessRate", "process_disturbance_success.png", "Process disturbance success");
+plot_scan(tbl, cfg, "scanValue", "closedFinalMedian", "process_disturbance_final.png", "Process disturbance final error");
 end
 
-function cfgRun = compact_supplement_cfg(cfg)
+function tbl = training_noise_scan(cfg)
+rows = {};
+noiseLevels = [0, 0.01, 0.03, 0.06];
+names = supplement_ablation_names(cfg);
+for s = 1:numel(names)
+    for sigma = noiseLevels
+        cfgRun = compact_cfg(cfg);
+        cfgRun.theoryTrainingNoiseStd = sigma;
+        result = first_structure_result(names{s}, cfgRun);
+        rows(end+1, :) = row_from_result(result, "trainingNoiseStd", sigma); %#ok<AGROW>
+    end
+end
+tbl = write_rows(rows, "chart_training_noise.csv", cfg);
+plot_scan(tbl, cfg, "scanValue", "validationRmse", "training_noise_rmse.png", "Training noise validation RMSE");
+plot_scan(tbl, cfg, "scanValue", "closedSuccessRate", "training_noise_success.png", "Training noise success");
+end
+
+function names = supplement_ablation_names(cfg)
+if isfield(cfg, "theorySupplementAblationSystemNames") && ~isempty(cfg.theorySupplementAblationSystemNames)
+    names = cfg.theorySupplementAblationSystemNames;
+else
+    names = cfg.systemNames;
+end
+end
+
+function result = first_structure_result(systemName, cfg)
+sys = make_system(systemName, cfg);
+result = run_chart_experiment(sys, sys.structures{1}, cfg);
+end
+
+function row = row_from_result(result, scanName, scanValue)
+row = {result.sys.name, result.structure.id, scanName, scanValue, ...
+    result.certificate.status, result.model.validation.zetaRmse, result.certificate.bestMargin, ...
+    result.closedLoop.successRate, result.closedLoop.finalMedian, NaN};
+end
+
+function tbl = write_rows(rows, fileName, cfg)
+tbl = cell2table(rows, "VariableNames", ["system", "structure", "scanName", "scanValue", ...
+    "certificateStatus", "validationRmse", "bestMargin", "closedSuccessRate", ...
+    "closedFinalMedian", "saturationRate"]);
+writetable(tbl, fullfile(cfg.tableDir, fileName));
+end
+
+function cfgRun = compact_cfg(cfg)
 cfgRun = cfg;
 cfgRun.skipPlots = true;
-cfgRun.richDictionaries = false;
-cfgRun.forceNVal = 80;
-cfgRun.forceNTrials = 22;
-cfgRun.forceNSteps = 12;
-cfgRun.nSelectTrials = 7;
-cfgRun.nTheorySamples = 48;
-cfgRun.nRadiusTrials = 8;
-cfgRun.plotExampleCount = 1;
+cfgRun.thetaGridSize.circle = max(8, round(cfg.thetaGridSize.circle * 0.65));
+cfgRun.thetaGridSize.torus = max([5, 5], round(cfg.thetaGridSize.torus * 0.65));
+cfgRun.thetaGridSize.box = max([5, 5], round(cfg.thetaGridSize.box * 0.65));
+cfgRun.thetaGridSize.interval = max(8, round(cfg.thetaGridSize.interval * 0.65));
+cfgRun.zetaTrainPerThetaControl = max(8, round(cfg.zetaTrainPerThetaControl * 0.55));
+cfgRun.zetaValPerTheta = max(5, round(cfg.zetaValPerTheta * 0.5));
+cfgRun.thetaCertificateSamples = max(36, round(cfg.thetaCertificateSamples * 0.4));
+cfgRun.thetaSimulationTrials = 22;
+cfgRun.thetaSimulationSteps = 16;
+cfgRun.thetaResidualSamples = max(40, round(cfg.thetaResidualSamples * 0.35));
+cfgRun.orbitChartSamples = max(220, round(cfg.orbitChartSamples * 0.55));
 end
 
-function plot_dictionary_ablation(result, cfg)
-n = numel(result.candidateResults);
-labels = strings(1, n);
-rmse = nan(1, n);
-succ = nan(1, n);
-rho = nan(1, n);
-margin = nan(1, n);
-for i = 1:n
-    c = result.candidateResults{i};
-    labels(i) = string(c.candidate.label);
-    rmse(i) = c.validation.zetaRmse;
-    succ(i) = c.selection.successRate;
-    rho(i) = c.theory.rhoAK;
-    margin(i) = c.theory.smallGainMargin;
-end
-fig = figure("Visible", "off", "Color", "w", "Position", [100 100 1100 720]);
-tiledlayout(3, 1, "Padding", "compact", "TileSpacing", "compact");
-nexttile; bar(rmse, "FaceColor", cfg.colors.structure); grid on; ylabel("RMSE");
-set(gca, "XTick", 1:n, "XTickLabel", labels); xtickangle(25);
-nexttile; bar(succ, "FaceColor", cfg.colors.closed); ylim([0 1.05]); grid on; ylabel("success");
-set(gca, "XTick", 1:n, "XTickLabel", labels); xtickangle(25);
-nexttile; yyaxis left; plot(1:n, rho, "o-", "LineWidth", 1.4); ylabel("rho(A_K)");
-yyaxis right; bar(margin, 0.35); ylabel("margin"); grid on;
-set(gca, "XTick", 1:n, "XTickLabel", labels); xtickangle(25);
-title("Dictionary ablation: " + string(result.system.name), "Interpreter", "none");
-save_supplement_png(fig, cfg, "dictionary_ablation_" + string(result.system.name) + ".png");
+function cfgRun = scale_theta_grid(cfgRun, scale)
+cfgRun.thetaGridSize.circle = max(5, round(cfgRun.thetaGridSize.circle * scale));
+cfgRun.thetaGridSize.torus = max([4, 4], round(cfgRun.thetaGridSize.torus * scale));
+cfgRun.thetaGridSize.box = max([4, 4], round(cfgRun.thetaGridSize.box * scale));
+cfgRun.thetaGridSize.interval = max(5, round(cfgRun.thetaGridSize.interval * scale));
 end
 
-function plot_scan_table(tbl, cfg, xName, yName, fileName, titleText)
+function plot_scan(tbl, cfg, xName, yName, fileName, titleText)
 fig = figure("Visible", "off", "Color", "w", "Position", [100 100 1150 620]);
-systems = unique(tbl.system, "stable");
+groups = unique(string(tbl.system) + "/" + string(tbl.structure), "stable");
 hold on;
-for i = 1:numel(systems)
-    rows = tbl(tbl.system == systems(i), :);
-    plot(rows.(xName), rows.(yName), "o-", "LineWidth", 1.5, "DisplayName", systems(i));
+for i = 1:numel(groups)
+    parts = split(groups(i), "/");
+    rows = tbl(tbl.system == parts(1) & tbl.structure == parts(2), :);
+    plot(rows.(xName), rows.(yName), "o-", "LineWidth", 1.4, "DisplayName", groups(i));
 end
 grid on;
 xlabel(xName, "Interpreter", "none");
@@ -199,17 +262,35 @@ legend("Location", "best", "Interpreter", "none");
 if contains(lower(yName), "final") || contains(lower(yName), "rmse")
     set(gca, "YScale", "log");
 end
-save_supplement_png(fig, cfg, fileName);
-end
-
-function save_supplement_png(fig, cfg, fileName)
-outDir = fullfile(cfg.figureDir, "supplement");
+outDir = fullfile(cfg.figureDir, "supplement", scan_subdir(fileName));
 ensure_dir(outDir);
-outPath = fullfile(outDir, fileName);
 try
-    exportgraphics(fig, char(outPath), 'Resolution', cfg.plotDpi);
+    exportgraphics(fig, char(fullfile(outDir, fileName)), "Resolution", cfg.theoryPlotDpi);
 catch
-    print(fig, char(outPath), '-dpng', ['-r' num2str(cfg.plotDpi)]);
+    print(fig, char(fullfile(outDir, fileName)), "-dpng", ["-r" num2str(cfg.theoryPlotDpi)]);
 end
 close(fig);
+end
+
+function subdir = scan_subdir(fileName)
+name = lower(string(fileName));
+if contains(name, "dictionary")
+    subdir = "dictionary";
+elseif contains(name, "theta")
+    subdir = "theta_density";
+elseif contains(name, "data")
+    subdir = "data_sensitivity";
+elseif contains(name, "clip")
+    subdir = "input_clip";
+elseif contains(name, "radius")
+    subdir = "radius";
+elseif contains(name, "feedback")
+    subdir = "feedback_noise";
+elseif contains(name, "process")
+    subdir = "process_disturbance";
+elseif contains(name, "training")
+    subdir = "training_noise";
+else
+    subdir = "misc";
+end
 end

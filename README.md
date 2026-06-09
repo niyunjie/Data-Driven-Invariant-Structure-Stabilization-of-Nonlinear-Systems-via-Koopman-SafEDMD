@@ -1,72 +1,123 @@
-# Invariant-Structure Stability Experiments
+# Invariant-Structure Chart-Atlas Experiments
 
-The plotting and experiment organization follow the earlier `cycle` project,
-but the theory-facing variables are invariant-structure variables:
+This MATLAB project is the main implementation of the new invariant-structure
+chart theory. The old fixed-chart theory code has been removed from this
+workspace. The remaining code treats known invariant structures as independent
+candidate charts and evaluates stabilization, model fit, certificates, and
+simulation outcomes.
 
-- invariant structure `A`
-- internal coordinate/chart
-- transverse coordinate `zeta`
-- structure-map step
-- Koopman-SafEDMD transverse model
-- proportional residual certificate
-- feedback `v = K Phi(zeta)`
+## Entrypoints
 
-## Run
+Use the four public entrypoints from the project root:
 
 ```matlab
-cd
-summaries = quick;
+quick
+complete
+supplement
+massive
 ```
 
-Representative rich run:
+For targeted internal modes:
 
 ```matlab
-summaries = rich;
+run_theory("core")
+run_theory("geometry")
+run_theory("multichart")
+run_theory("maps")
+run_theory("chaotic_upo")
+run_theory("stress")
 ```
 
-Complete run:
+## Code Layout
 
-```matlab
-summaries = complete;
+```text
+config/
+  default_config.m
+  theory_config.m
+
+experiments/
+  run_chart_experiment.m
+  run_suite.m
+  run_supplement_suite.m
+
+src/theory/
+  build_dictionary.m
+  chart_diagnostics.m
+  check_certificate.m
+  design_controller.m
+  fit_transverse_model.m
+  sample_dataset.m
+  simulate_ensemble.m
+  systems/
+  theta/
+  plotting/
+
+src/utils/
+  shared numerical helpers
 ```
 
-Supplement entry:
+## Current System Families
 
-```matlab
-summaries = supplement;
-```
+The system catalog covers multiple invariant-structure types:
 
-`supplement` writes robustness and ablation tables under `output/supplement/tables/`
-and matching figures under `output/supplement/figures/supplement/`.
+- multiple equilibria and saddle equilibria
+- invariant circles and periodic-orbit charts
+- quasiperiodic tori and multiple tori
+- slow surfaces, folded surfaces, NHIM cylinders, and basin boundaries
+- discrete maps and invariant curves
+- Rossler/Lorenz chaotic UPO surrogate charts, including Lorenz strict and
+  u0-extended wing target-line charts
+- empirical-cloud and underactuated surface stress cases
 
-## Output
+Lorenz is represented in two current chart variants:
 
-Results are written under:
+- `lorenz_upo_surrogate`: strict positive/negative wing target-line charts
+  extracted from the full Lorenz flow, with no nominal `u0` correction.
+- `lorenz_upo_surrogate_u0`: the same Lorenz wing target-line construction
+  with a nominal `u0` correction, so the open-loop comparison is `Lorenz + u0`
+  and the closed-loop comparison is `Lorenz + u0 + Kzeta`.
+
+## Outputs
+
+Each mode writes under:
 
 ```text
 output/<mode>/
 ```
 
-Each system generates:
+Primary files:
 
-- `_original.png`
-- `_phase.png`
-- `_convergence.png`
-- `_control.png`
-- `_radius_sweep.png`
-- `_dictionary.png`
-- `_certificate.png`
+```text
+results_summary.csv
+tables/results_summary.csv
+figures/summary_success.png
+figures/summary_success_by_category.png
+figures/summary_certificate_margin.png
+figures/summary_dashboard.png
+figures/multi_chart_ranking.png
+tables/multi_chart_ranking.csv
+```
 
-Only `.png`, `.csv`, and `.mat` files are generated. MATLAB `.fig` files are
-not saved.
+Per-chart figures are grouped by structure type and system:
 
-## Current Quick Systems
+```text
+figures/<structure_type>/<system>/<system>_<structure>_original.png
+figures/<structure_type>/<system>/<system>_<structure>_phase.png
+figures/<structure_type>/<system>/<system>_<structure>_structure.png
+figures/<structure_type>/<system>/<system>_<structure>_convergence.png
+figures/<structure_type>/<system>/<system>_<structure>_certificate.png
+figures/<structure_type>/<system>/<system>_<structure>_control.png
+figures/<structure_type>/<system>/<system>_<structure>_theta_fields.png
+```
 
-- `equilibrium_unstable`
-- `unstable_hopf`
-- `van_der_pol`
-- `rossler_upo`
-- `slow_manifold_parabola`
-- `nhim_circle`
+## Tests
 
-`rossler_upo` is now a UPO structure, not the whole Rössler attractor.
+Compact checks:
+
+```matlab
+run_smoke_tests
+run_regression_tests
+run_stress_smoke_tests
+```
+
+These use reduced grids and disabled plots where appropriate.

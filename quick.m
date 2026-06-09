@@ -1,9 +1,5 @@
 function summaries = quick()
-%QUICK Fast invariant-structure stability experiment run.
+%QUICK Fast chart-atlas invariant-structure stability run.
 
-rootDir = fileparts(mfilename("fullpath"));
-addpath(genpath(fullfile(rootDir, "src")));
-addpath(genpath(fullfile(rootDir, "config")));
-addpath(genpath(fullfile(rootDir, "experiments")));
-summaries = run_structure_suite("quick");
+summaries = run_theory("quick");
 end
